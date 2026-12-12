@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import { genId } from "../ids";
+import { readJsonObject } from "../request";
 import {
   storeQuote,
   getQuote,
   storePayin,
   getPayin,
-  type PayinStatus,
+  type Payin,
+  type Quote,
 } from "../store";
 
 const app = new Hono();
@@ -24,18 +26,11 @@ const FAKE_BANK_DETAILS = {
   },
 };
 
-function buildPayinResponse(
-  id: string,
-  quoteId: string,
-  instanceId: string,
-  status: PayinStatus,
-  senderAmount: number,
-  receiverAmount: number,
-  token: string,
-  paymentMethod: string,
-  createdAt: string,
-  updatedAt: string,
-) {
+function buildPayinResponse(payin: Payin) {
+  const {
+    id, quoteId, instanceId, status, senderAmount, receiverAmount,
+    token, paymentMethod, createdAt, updatedAt,
+  } = payin;
   const base = {
     id,
     status,
@@ -71,87 +66,61 @@ function buildPayinResponse(
   return base;
 }
 
-// POST /v1/instances/:instanceId/payin-quotes
-app.post("/payin-quotes", async (c) => {
-  const body = await c.req.json();
-
-  if (!body.blockchain_wallet_id) {
-    return c.json(
-      { error: "validation_error", message: "blockchain_wallet_id is required" },
-      400,
-    );
-  }
-  if (!body.payment_method) {
-    return c.json(
-      { error: "validation_error", message: "payment_method is required" },
-      400,
-    );
-  }
-  if (!body.token) {
-    return c.json(
-      { error: "validation_error", message: "token is required" },
-      400,
-    );
-  }
+function validatePayinQuote(body: Partial<Quote>): string | null {
+  if (!body.blockchain_wallet_id) return "blockchain_wallet_id is required";
+  if (!body.payment_method) return "payment_method is required";
+  if (!body.token) return "token is required";
 
   const validTokens = ["USDC", "USDT", "USDB"];
   if (!validTokens.includes(body.token)) {
-    return c.json(
-      { error: "validation_error", message: `token must be one of: ${validTokens.join(", ")}` },
-      400,
-    );
+    return `token must be one of: ${validTokens.join(", ")}`;
   }
+  return null;
+}
 
-  const requestAmount: number = body.request_amount ?? 10000;
-  if (requestAmount < 1000) {
+// POST /v1/instances/:instanceId/payin-quotes
+app.post("/payin-quotes", async (c) => {
+  const body = await readJsonObject(c);
+  const message = validatePayinQuote(body);
+  if (message) return c.json({ error: "validation_error", message }, 400);
+
+  const { request_amount: requestAmount = 10000 } = body;
+  if (!Number.isSafeInteger(requestAmount) || requestAmount < 1000) {
     return c.json(
-      { error: "validation_error", message: "request_amount must be at least 1000 ($10.00)" },
+      { error: "validation_error", message: "request_amount must be an integer of at least 1000 ($10.00)" },
       400,
     );
   }
 
   const fee = Math.round(requestAmount * 0.01);
   const receiverAmount = requestAmount - fee;
-  const quoteId = genId("quote");
-
   // PIX quotes use BRL→USDC rate (commercial_quotation = rate * 100)
-  const isPix = body.payment_method === "pix";
-  const commercialQuotation = isPix ? 500 : 100;
-
+  const commercialQuotation = body.payment_method === "pix" ? 500 : 100;
   const quote = {
-    id: quoteId,
+    id: genId("quote"),
+    sender_amount: requestAmount,
+    receiver_amount: receiverAmount,
+    flat_fee: fee,
+    billing_fee_amount: 0,
+    partner_fee_amount: 0,
+    commercial_quotation: commercialQuotation,
+    blindpay_quotation: commercialQuotation - 1,
+    expires_at: Date.now() + 5 * 60 * 1000,
+  };
+  storeQuote({
+    ...quote,
     blockchain_wallet_id: body.blockchain_wallet_id,
     currency_type: body.currency_type ?? "sender",
     request_amount: requestAmount,
-    sender_amount: requestAmount,
-    receiver_amount: receiverAmount,
-    flat_fee: fee,
     payment_method: body.payment_method,
     token: body.token,
-    commercial_quotation: commercialQuotation,
-    blindpay_quotation: commercialQuotation - 1,
-    billing_fee_amount: 0,
-    partner_fee_amount: 0,
-    expires_at: Date.now() + 5 * 60 * 1000,
-  };
-  storeQuote(quote);
-
-  return c.json({
-    id: quoteId,
-    sender_amount: requestAmount,
-    receiver_amount: receiverAmount,
-    flat_fee: fee,
-    billing_fee_amount: 0,
-    partner_fee_amount: 0,
-    commercial_quotation: commercialQuotation,
-    blindpay_quotation: commercialQuotation - 1,
-    expires_at: quote.expires_at,
   });
+  return c.json(quote);
 });
 
 // POST /v1/instances/:instanceId/payins/evm — initiate payin
 app.post("/payins/evm", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const instanceId = c.req.param("instanceId") ?? "inst_unknown";
 
   if (!body.payin_quote_id) {
@@ -170,12 +139,11 @@ app.post("/payins/evm", async (c) => {
     );
   }
 
-  const payinId = genId("payin");
   const now = new Date().toISOString();
 
-  const payin = {
-    id: payinId,
-    status: "processing" as PayinStatus,
+  const payin: Payin = {
+    id: genId("payin"),
+    status: "processing",
     quoteId,
     instanceId,
     receiverId: "rc_fake_receiver",
@@ -188,20 +156,7 @@ app.post("/payins/evm", async (c) => {
   };
   storePayin(payin);
 
-  return c.json(
-    buildPayinResponse(
-      payinId,
-      quoteId,
-      instanceId,
-      "processing",
-      payin.senderAmount,
-      payin.receiverAmount,
-      payin.token,
-      payin.paymentMethod,
-      now,
-      now,
-    ),
-  );
+  return c.json(buildPayinResponse(payin));
 });
 
 // GET /v1/instances/:instanceId/payins/:payinId — get payin status
@@ -216,20 +171,7 @@ app.get("/payins/:payinId", (c) => {
     );
   }
 
-  return c.json(
-    buildPayinResponse(
-      payinId,
-      payin.quoteId,
-      payin.instanceId,
-      payin.status,
-      payin.senderAmount,
-      payin.receiverAmount,
-      payin.token,
-      payin.paymentMethod,
-      payin.createdAt,
-      payin.updatedAt,
-    ),
-  );
+  return c.json(buildPayinResponse(payin));
 });
 
 export default app;

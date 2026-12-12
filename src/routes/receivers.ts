@@ -1,6 +1,9 @@
 import { Hono } from "hono";
 import { genId } from "../ids";
+import { readJsonObject } from "../request";
 import {
+  type BankAccount,
+  type Receiver,
   storeReceiver,
   getReceiver,
   listReceivers,
@@ -81,44 +84,12 @@ function validateEmail(email: unknown): boolean {
 
 // POST /v1/instances/:instanceId/receivers — create receiver
 app.post("/", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const isBusiness = !!body.business_name || !!body.legal_name;
-  const instanceId = c.req.param("instanceId") ?? "inst_unknown";
-  const now = new Date().toISOString();
-  const id = genId("receiver");
-
-  if (isBusiness) {
-    const err = requireFields(body, ["business_name", "email", "country"]);
-    if (err) {
-      return c.json({ error: "validation_error", message: err }, 400);
-    }
-    if (!validateEmail(body.email)) {
-      return c.json({ error: "validation_error", message: "Invalid email format" }, 400);
-    }
-
-    const receiver = {
-      id,
-      type: "business" as const,
-      business_name: body.business_name ?? body.legal_name,
-      legal_name: body.legal_name ?? body.business_name,
-      email: body.email,
-      country: body.country,
-      website: body.website ?? null,
-      tax_id: body.tax_id ?? null,
-      doing_business_as: body.doing_business_as ?? null,
-      status: "active",
-      kyc_status: "approved" as const,
-      kyc_type: "standard" as const,
-      instance_id: instanceId,
-      created_at: now,
-      updated_at: now,
-    };
-    storeReceiver(receiver);
-    return c.json(receiver);
-  }
-
-  // Individual receiver
-  const err = requireFields(body, ["first_name", "last_name", "email"]);
+  const required = isBusiness
+    ? ["business_name", "email", "country"]
+    : ["first_name", "last_name", "email"];
+  const err = requireFields(body, required);
   if (err) {
     return c.json({ error: "validation_error", message: err }, 400);
   }
@@ -126,25 +97,42 @@ app.post("/", async (c) => {
     return c.json({ error: "validation_error", message: "Invalid email format" }, 400);
   }
 
+  const now = new Date().toISOString();
   const receiver = {
-    id,
-    type: "individual" as const,
-    first_name: body.first_name,
-    last_name: body.last_name,
+    id: genId("receiver"),
+    ...receiverDetails(body, isBusiness),
     email: body.email,
     country: body.country ?? "US",
-    date_of_birth: body.date_of_birth ?? null,
-    phone: body.phone ?? null,
     status: "active",
     kyc_status: "approved" as const,
     kyc_type: "standard" as const,
-    instance_id: instanceId,
+    instance_id: c.req.param("instanceId") ?? "inst_unknown",
     created_at: now,
     updated_at: now,
   };
   storeReceiver(receiver);
   return c.json(receiver);
 });
+
+function receiverDetails(body: Partial<Receiver>, isBusiness: boolean) {
+  if (isBusiness) {
+    return {
+      type: "business" as const,
+      business_name: body.business_name ?? body.legal_name,
+      legal_name: body.legal_name ?? body.business_name,
+      website: body.website ?? null,
+      tax_id: body.tax_id ?? null,
+      doing_business_as: body.doing_business_as ?? null,
+    };
+  }
+  return {
+    type: "individual" as const,
+    first_name: body.first_name,
+    last_name: body.last_name,
+    date_of_birth: body.date_of_birth ?? null,
+    phone: body.phone ?? null,
+  };
+}
 
 // GET /v1/instances/:instanceId/receivers/:receiverId
 app.get("/:receiverId", (c) => {
@@ -156,65 +144,63 @@ app.get("/:receiverId", (c) => {
   return c.json(receiver);
 });
 
+const bankAccountOptions: Record<string, readonly string[]> = {
+  account_type: ["checking", "saving"],
+  account_class: ["individual", "business"],
+  recipient_relationship: [
+    "first_party", "employee", "independent_contractor", "vendor_or_supplier",
+    "subsidiary_or_affiliate", "merchant_or_partner", "customer", "landlord",
+    "family", "other",
+  ],
+};
+
+function validateBankAccount(body: Record<string, unknown>): string | null {
+  const err = requireFields(body, ["type", "beneficiary_name", "routing_number", "account_number"]);
+  if (err) return err;
+  if (typeof body.type !== "string") return "type must be a string";
+  if (!/^\d{9}$/.test(String(body.routing_number))) {
+    return "routing_number must be exactly 9 digits";
+  }
+
+  for (const [field, options] of Object.entries(bankAccountOptions)) {
+    const value = body[field];
+    if (value && (typeof value !== "string" || !options.includes(value))) {
+      return `${field} must be one of: ${options.join(", ")}`;
+    }
+  }
+  return null;
+}
+
+function bankAddress(body: Partial<BankAccount>) {
+  return {
+    address_line_1: body.address_line_1 ?? "",
+    address_line_2: body.address_line_2 ?? null,
+    city: body.city ?? "",
+    state_province_region: body.state_province_region ?? "",
+    country: body.country ?? "US",
+    postal_code: body.postal_code ?? "",
+  };
+}
+
 // POST /v1/instances/:instanceId/receivers/:receiverId/bank-accounts
 app.post("/:receiverId/bank-accounts", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const receiverId = c.req.param("receiverId");
 
   if (!getReceiver(receiverId)) {
     return c.json({ error: "not_found", message: `Receiver ${receiverId} not found` }, 404);
   }
 
-  const err = requireFields(body, [
-    "type",
-    "beneficiary_name",
-    "routing_number",
-    "account_number",
-  ]);
+  const err = validateBankAccount(body);
   if (err) {
     return c.json({ error: "validation_error", message: err }, 400);
-  }
-
-  if (!/^\d{9}$/.test(body.routing_number)) {
-    return c.json(
-      { error: "validation_error", message: "routing_number must be exactly 9 digits" },
-      400,
-    );
-  }
-
-  const validAccountTypes = ["checking", "saving"];
-  if (body.account_type && !validAccountTypes.includes(body.account_type)) {
-    return c.json(
-      { error: "validation_error", message: `account_type must be one of: ${validAccountTypes.join(", ")}` },
-      400,
-    );
-  }
-
-  const validAccountClasses = ["individual", "business"];
-  if (body.account_class && !validAccountClasses.includes(body.account_class)) {
-    return c.json(
-      { error: "validation_error", message: `account_class must be one of: ${validAccountClasses.join(", ")}` },
-      400,
-    );
-  }
-
-  const validRelationships = [
-    "first_party", "employee", "independent_contractor", "vendor_or_supplier",
-    "subsidiary_or_affiliate", "merchant_or_partner", "customer", "landlord",
-    "family", "other",
-  ];
-  if (body.recipient_relationship && !validRelationships.includes(body.recipient_relationship)) {
-    return c.json(
-      { error: "validation_error", message: `recipient_relationship must be one of: ${validRelationships.join(", ")}` },
-      400,
-    );
   }
 
   const now = new Date().toISOString();
   const account = {
     id: genId("bankAccount"),
     type: body.type,
-    name: body.name ?? `${body.beneficiary_name} - ${body.type?.toUpperCase()}`,
+    name: body.name ?? `${body.beneficiary_name} - ${body.type.toUpperCase()}`,
     beneficiary_name: body.beneficiary_name,
     routing_number: body.routing_number,
     account_number: body.account_number,
@@ -222,12 +208,7 @@ app.post("/:receiverId/bank-accounts", async (c) => {
     account_class: body.account_class ?? "individual",
     status: "active",
     recipient_relationship: body.recipient_relationship ?? "first_party",
-    address_line_1: body.address_line_1 ?? "",
-    address_line_2: body.address_line_2 ?? null,
-    city: body.city ?? "",
-    state_province_region: body.state_province_region ?? "",
-    country: body.country ?? "US",
-    postal_code: body.postal_code ?? "",
+    ...bankAddress(body),
     receiver_id: receiverId,
     created_at: now,
   };
@@ -295,7 +276,7 @@ app.get("/:receiverId/blockchain-wallets", (c) => {
 
 // POST /v1/instances/:instanceId/receivers/:receiverId/blockchain-wallets
 app.post("/:receiverId/blockchain-wallets", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const receiverId = c.req.param("receiverId");
 
   if (!getReceiver(receiverId)) {
