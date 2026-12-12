@@ -1,0 +1,37 @@
+name: Complexity gate
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: complexity-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  complexity-gate:
+    # This is the organization ruleset's required status-check context.
+    name: "Complexity gate (cognitive ≤ 15, MI ≥ 75)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 20
+
+      - name: Install cognitive-complexity tooling
+        working-directory: .github/complexity-gate/cognitive
+        run: npm ci --no-audit --no-fund
+
+      - name: Install maintainability-index tooling
+        working-directory: .github/complexity-gate/mi
+        run: npm ci --no-audit --no-fund
+
+      - name: Run complexity gate
+        run: node .github/complexity-gate/gate.mjs
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}

@@ -1,0 +1,8 @@
+{
+  "name": "fake-align-complexity-gate-mi",
+  "private": true,
+  "description": "Maintainability-index tool (ts-complex). Isolated install so it keeps its own (old) TypeScript; sharing node_modules with a modern typescript breaks its tsutils and makes it return -1.",
+  "dependencies": {
+    "ts-complex": "1.0.0"
+  }
+}
