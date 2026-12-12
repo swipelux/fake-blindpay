@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { genId } from "../ids";
+import { readJsonObject } from "../request";
 import {
   storeQuote,
   getQuote,
@@ -73,7 +74,7 @@ function buildPayinResponse(
 
 // POST /v1/instances/:instanceId/payin-quotes
 app.post("/payin-quotes", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
 
   if (!body.blockchain_wallet_id) {
     return c.json(
@@ -102,10 +103,10 @@ app.post("/payin-quotes", async (c) => {
     );
   }
 
-  const requestAmount: number = body.request_amount ?? 10000;
-  if (requestAmount < 1000) {
+  const { request_amount: requestAmount = 10000 } = body;
+  if (!Number.isSafeInteger(requestAmount) || requestAmount < 1000) {
     return c.json(
-      { error: "validation_error", message: "request_amount must be at least 1000 ($10.00)" },
+      { error: "validation_error", message: "request_amount must be an integer of at least 1000 ($10.00)" },
       400,
     );
   }
@@ -151,7 +152,7 @@ app.post("/payin-quotes", async (c) => {
 
 // POST /v1/instances/:instanceId/payins/evm — initiate payin
 app.post("/payins/evm", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const instanceId = c.req.param("instanceId") ?? "inst_unknown";
 
   if (!body.payin_quote_id) {

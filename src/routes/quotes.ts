@@ -1,10 +1,11 @@
 import { Hono } from "hono";
+import { readJsonObject } from "../request";
 
 const app = new Hono();
 
 // POST /v1/instances/:instanceId/quotes/fx — payout FX rate
 app.post("/fx", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
 
   if (!body.from || !body.to) {
     return c.json(
@@ -27,7 +28,13 @@ app.post("/fx", async (c) => {
     );
   }
 
-  const requestAmount: number = body.request_amount ?? 10000;
+  const { request_amount: requestAmount = 10000 } = body;
+  if (!Number.isSafeInteger(requestAmount) || requestAmount < 500) {
+    return c.json(
+      { error: "validation_error", message: "request_amount must be an integer of at least 500" },
+      400,
+    );
+  }
   const fee = Math.round(requestAmount * 0.01);
   const resultAmount = requestAmount - fee;
 

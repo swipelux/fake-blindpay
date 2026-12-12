@@ -34,7 +34,7 @@ async function test(
     const res = await fetch(url, {
       method,
       headers: headers ?? HEADERS,
-      body: body ? JSON.stringify(body) : undefined,
+      body: typeof body === "string" ? body : JSON.stringify(body),
     });
     const json = await res.json();
     const err = (await validate?.(res.status, json)) ?? null;
@@ -71,6 +71,25 @@ async function run() {
   await fetch(`${ADMIN}/reset`, { method: "POST" });
 
   console.log("Running fake-blindpay endpoint tests...\n");
+
+  const payinRequest = { blockchain_wallet_id: "bw_test", payment_method: "ach", token: "USDC" };
+  const invalidRequests: [string, string, unknown][] = [
+    ["truncated JSON", "/receivers", '{"email":'],
+    ["empty body", "/payins/evm", undefined],
+    ["null body", "/payin-quotes", null],
+    ["array body", "/quotes/fx", []],
+    ["object as amount", "/payin-quotes", { ...payinRequest, request_amount: { toString: null } }],
+    ["fractional FX amount", "/quotes/fx", { from: "USD", to: "USDC", request_amount: 1000.5 }],
+    ["non-string bank type", "/receivers/rc_fixture_001/bank-accounts", {
+      type: 1, beneficiary_name: "Test", routing_number: "0".repeat(9), account_number: "test",
+    }],
+  ];
+  for (const [name, path, body] of invalidRequests) {
+    await test(`Reject ${name}`, "POST", API + path, body, (status, response: any) => {
+      if (status !== 400 || response.error !== "validation_error") return "Expected validation error";
+      return null;
+    });
+  }
 
   // ==================== RECEIVERS ====================
 

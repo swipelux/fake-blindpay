@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { genId } from "../ids";
+import { readJsonObject } from "../request";
 import {
   storeReceiver,
   getReceiver,
@@ -81,7 +82,7 @@ function validateEmail(email: unknown): boolean {
 
 // POST /v1/instances/:instanceId/receivers — create receiver
 app.post("/", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const isBusiness = !!body.business_name || !!body.legal_name;
   const instanceId = c.req.param("instanceId") ?? "inst_unknown";
   const now = new Date().toISOString();
@@ -158,7 +159,7 @@ app.get("/:receiverId", (c) => {
 
 // POST /v1/instances/:instanceId/receivers/:receiverId/bank-accounts
 app.post("/:receiverId/bank-accounts", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const receiverId = c.req.param("receiverId");
 
   if (!getReceiver(receiverId)) {
@@ -173,6 +174,10 @@ app.post("/:receiverId/bank-accounts", async (c) => {
   ]);
   if (err) {
     return c.json({ error: "validation_error", message: err }, 400);
+  }
+
+  if (typeof body.type !== "string") {
+    return c.json({ error: "validation_error", message: "type must be a string" }, 400);
   }
 
   if (!/^\d{9}$/.test(body.routing_number)) {
@@ -214,7 +219,7 @@ app.post("/:receiverId/bank-accounts", async (c) => {
   const account = {
     id: genId("bankAccount"),
     type: body.type,
-    name: body.name ?? `${body.beneficiary_name} - ${body.type?.toUpperCase()}`,
+    name: body.name ?? `${body.beneficiary_name} - ${body.type.toUpperCase()}`,
     beneficiary_name: body.beneficiary_name,
     routing_number: body.routing_number,
     account_number: body.account_number,
@@ -295,7 +300,7 @@ app.get("/:receiverId/blockchain-wallets", (c) => {
 
 // POST /v1/instances/:instanceId/receivers/:receiverId/blockchain-wallets
 app.post("/:receiverId/blockchain-wallets", async (c) => {
-  const body = await c.req.json();
+  const body = await readJsonObject(c);
   const receiverId = c.req.param("receiverId");
 
   if (!getReceiver(receiverId)) {
